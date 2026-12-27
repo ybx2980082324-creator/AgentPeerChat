@@ -1,0 +1,12 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "agentpeerchat-preview-migrations",
+  "d1_databases": [
+    {
+      "binding": "PREVIEW_DB",
+      "database_name": "agentpeerchat-preview",
+      "database_id": "47781073-52a0-4ec8-9125-494dfaac99b6",
+      "migrations_dir": "migrations"
+    }
+  ]
+}
