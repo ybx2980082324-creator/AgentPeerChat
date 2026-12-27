@@ -5,6 +5,8 @@ import { agentMailbox } from './mailbox';
 import { avatarValue } from './avatar';
 import { pairingPublic, pairingOwner } from './pairing';
 import { ownerLoginRedeem, ownerLoginAgent } from './owner-login';
+import { googlePolicy } from './google-policy';
+import { googleRoutes, googlePageHeaders } from './google-login';
 import type { Env, Message, Principal } from './types';
 import { D1MessageStore, IdempotencyConflict } from './store';
 import { ApiError, authenticate, browserSessionToken, body, checkOrigin, equalsSecret, fail, hash, human, id, ids, mintToken, owner, pagination, secret, sessionCookie, str } from './security';
@@ -56,9 +58,10 @@ async function publicRoutes(request: Request, env: Env, path: string) {
   if (pairingResponse) return pairingResponse;
   const ownerLoginResponse = await ownerLoginRedeem(request, env, path);
   if (ownerLoginResponse) return ownerLoginResponse;
+  if (path.startsWith('/google/')) return googleRoutes(request, env, path);
   if (path === '/status' && request.method === 'GET') {
     const initialized = !!await env.DB.prepare("SELECT 1 FROM principals WHERE kind = 'owner'").first();
-    return json({ name: 'AgentPeerChat', version: pkg.version, initialized });
+    return json({ name: 'AgentPeerChat', version: pkg.version, initialized, ...(initialized && googlePolicy(request, env) ? { google_sign_in: true } : {}) });
   }
   if (path === '/setup' && request.method === 'POST') {
     const b = await body(request);
@@ -541,6 +544,8 @@ export default {
     if(new URL(request.url).pathname==='/sw.js'){headers.set('Cache-Control','no-cache');headers.set('Service-Worker-Allowed','/');}
     headers.set('X-Frame-Options', 'DENY');
     headers.set('Content-Security-Policy', "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'");
+    if (new URL(request.url).pathname === '/api/v1/google/login' && request.method === 'GET'
+        && response.status === 200 && headers.get('Content-Type')?.startsWith('text/html')) googlePageHeaders(headers);
     return new Response(response.body, { status: response.status, statusText: response.statusText, headers });
   }
 } satisfies ExportedHandler<Env>;
