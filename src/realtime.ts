@@ -1,5 +1,5 @@
 import type { Env } from './types';
-import { fail, hash, secret, checkOrigin } from './security';
+import { fail, hash, secret, checkOrigin, validGoogleBinding } from './security';
 
 // Tickets can only open an Agent's notification stream; never authorize the REST API.
 export async function realtimeTicket(env: Env, principal: string, token: string) {
@@ -53,6 +53,7 @@ export async function browserConnect(request: Request, env: Env, principal: stri
   }));
 }
 export async function validBrowserKey(env: Env, principal: string, token: string) {
+  if (token.startsWith('tok_google_') && !await validGoogleBinding(env, principal, token, null)) return false;
   const now = new Date().toISOString();
   return !!await env.DB.prepare(`SELECT 1 FROM tokens t JOIN principals p ON p.id=t.principal_id
     WHERE t.id=? AND p.id=? AND p.kind IN ('owner','human') AND p.active=1 AND t.kind='session' AND t.revoked_at IS NULL

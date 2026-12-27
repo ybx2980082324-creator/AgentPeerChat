@@ -44,6 +44,16 @@ async function allPages(path, initial = '0') {
   do { last = await api(`${path}${path.includes('?') ? '&' : '?'}after=${cursor}&limit=100`); items.push(...last.items); cursor = last.next_cursor; } while (last.has_more);
   return { items, next_cursor: cursor, last };
 }
+let googleEnabled = false;
+function openGoogleLogin() {
+  const target = state.pendingThread || state.pendingWakeAgent;
+  try {
+    if (target && /^(?:thr|agt)_[a-zA-Z0-9_-]{1,80}$/.test(target))
+      sessionStorage.setItem('apc.returnTarget', target);
+    else sessionStorage.removeItem('apc.returnTarget');
+  } catch { /* Storage may be blocked. Sign-in itself only requires cookies. */ }
+  location.replace('/api/v1/google/login');
+}
 function authMode(mode) {
   chatSync.stop();
   receivingPage.reset();browserEvents.stop();notifications.stop();state.presence.clear();state.presenceAt=0;state.presenceAttempt=0;
@@ -68,6 +78,11 @@ function authMode(mode) {
 function renderKeyHelp() {
   const body = $('#key-help-body'); if (!body) return;
   body.replaceChildren();
+  if (googleEnabled && state.authMode === 'login') {
+    const back=el('button','secondary',t("Sign in with Google"));
+    back.type='button'; back.id='google-back'; back.addEventListener('click',openGoogleLogin);
+    body.append(back);
+  }
   const request=t("Open my AgentPeerChat workspace. Run agentpeerchat web --login using your existing saved identity and send me the returned link privately. Do not pair again or ask me for an API key. My instance is {0}; verify it matches your saved connection. If your CLI lacks this command, update it from {0}/agentpeerchat-cli.tgz while preserving your saved configuration.", location.origin+appBase);
   body.append(el('p', '', t("Grok Bot, Muse, Dots or any connected personal Agent can open this workspace for you.")));
   const copy=el('button','primary',t("Copy request for my Agent"));copy.type='button';copy.id='copy-login-request';
@@ -239,7 +254,7 @@ window.addEventListener('online', chatSync.availabilityChanged);
 window.addEventListener('pagehide',()=>{composer.save();receivingPage.clearSecrets();});
 window.addEventListener('offline',()=>{state.presenceAt=0;if(state.me){renderThreads();renderPrincipals();renderMembers();renderChatPresence();}composer.update();chatSync.availabilityChanged();});
 $('#logout').addEventListener('click', async () => {
-  try { await pushClient.stop();await api('/session', { method: 'DELETE' });composer.reset({forget:true});notifications.stop();browserEvents.stop();state.me = null; state.selected = null; state.messages = []; $('#chat-empty').hidden = false; $('#chat-active').hidden = true; authMode('login'); } catch (error) { toast(error.message); }
+  try { await pushClient.stop();await api('/session', { method: 'DELETE' });composer.reset({forget:true});notifications.stop();browserEvents.stop();state.me = null; state.selected = null; state.messages = []; $('#chat-empty').hidden = false; $('#chat-active').hidden = true; if (googleEnabled) openGoogleLogin(); else authMode('login'); } catch (error) { toast(error.message); }
 });
 function showView(view) {
   if (view === 'receiving' && state.me?.kind !== 'owner') return;
@@ -662,7 +677,27 @@ async function boot() {
     if (invitation) { history.replaceState(null, '', location.pathname); authMode('invite'); $('#auth-key').value = invitation; return; }
     const status = await api('/status');
     if (!status.initialized) { authMode('setup'); return; }
-    try { await enter(); } catch (error) { if(navigator.onLine===false||!error.status){location.replace('/offline.html'+location.hash);return;}authMode('login'); if (error.status !== 401) $('#auth-error').textContent = error.message; }
+    googleEnabled = !appBase && status.google_sign_in === true;
+    const signIn = new URLSearchParams(location.search).get('signin');
+    if (['other','done','key'].includes(signIn)) {
+      history.replaceState(null, '', location.pathname);
+      try {
+        const target = sessionStorage.getItem('apc.returnTarget') || '';
+        sessionStorage.removeItem('apc.returnTarget');
+        if (/^thr_[a-zA-Z0-9_-]{1,80}$/.test(target)) state.pendingThread ||= target;
+        if (/^agt_[a-zA-Z0-9_-]{1,80}$/.test(target)) state.pendingWakeAgent ||= target;
+      } catch {}
+    }
+    try { await enter(); }
+    catch (error) {
+      if (navigator.onLine === false || !error.status) { location.replace('/offline.html'+location.hash); return; }
+      if (googleEnabled && error.status === 401 && !signIn && !state.me) { openGoogleLogin(); return; }
+      authMode('login');
+      if (signIn === 'key') $('#recovery-toggle').click();
+      if (signIn === 'done' && error.status === 401)
+        $('#auth-error').textContent = t("Allow cookies for this site and try again.");
+      if (error.status !== 401) $('#auth-error').textContent = error.message;
+    }
   } catch (error) { if(navigator.onLine===false||!error.status){location.replace('/offline.html'+location.hash);return;}authMode('login'); $('#auth-error').textContent = error.message; }
   finally { $('#boot-state').hidden = true; }
 }

@@ -1,4 +1,5 @@
 import type { Env, Principal } from './types';
+import { googlePolicy } from './google-policy';
 
 export class ApiError extends Error {
   constructor(public status: number, public code: string, message: string) { super(message); }
@@ -41,9 +42,20 @@ export async function authenticate(request: Request, env: Env): Promise<Identity
     .bind(await hash(token), new Date().toISOString(), new Date().toISOString(), new Date().toISOString())
     .first<Principal & { token_id: string; token_kind: Identity['tokenKind'] }>();
   if (!row) fail(401, 'unauthorized', 'Access key is invalid, expired, or revoked.');
+  if (row.token_id.startsWith('tok_google_') && !await validGoogleBinding(env, row.id, row.token_id, request))
+    fail(401, 'unauthorized', 'Google sign-in is no longer authorized.');
   if (!auth && !['GET', 'HEAD', 'OPTIONS'].includes(request.method)) checkOrigin(request);
   const { token_id, token_kind, ...principal } = row;
   return { principal, tokenId: token_id, tokenKind: token_kind };
+}
+// REST, push subscriptions and live browser notifications share this revocation check.
+export async function validGoogleBinding(env: Env, owner: string, session: string, request: Request | null) {
+  const policy = googlePolicy(request, env);
+  if (!policy) return false;
+  return !!await env.DB.prepare(`SELECT 1 FROM google_browser_sessions s
+    JOIN google_owner_bindings b ON b.policy_hash = s.policy_hash
+    WHERE s.session_id = ? AND s.policy_hash = ? AND b.owner_id = ?`)
+    .bind(session, await hash(JSON.stringify(policy)), owner).first();
 }
 export function checkOrigin(request: Request) {
   if (request.headers.get('Origin') !== new URL(request.url).origin) fail(403, 'origin_mismatch', 'This action requires a same-origin browser request.');

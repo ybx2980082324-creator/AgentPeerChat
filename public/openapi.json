@@ -38,6 +38,9 @@
                     },
                     "initialized": {
                       "type": "boolean"
+                    },
+                    "google_sign_in": {
+                      "const": true
                     }
                   },
                   "required": [
@@ -60,6 +63,197 @@
             }
           }
         }
+      }
+    },
+    "/google/login": {
+      "get": {
+        "summary": "Serve the isolated optional Google login page",
+        "description": "",
+        "operationId": "get__google_login",
+        "x-roles": [
+          "public"
+        ],
+        "security": [],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "text/html": {
+                "schema": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Error; see error codes in the protocol guide.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/google/start": {
+      "post": {
+        "summary": "Start a five-minute same-origin Google browser sign-in",
+        "description": "",
+        "operationId": "post__google_start",
+        "x-roles": [
+          "public"
+        ],
+        "security": [],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "client_id": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "nonce": {
+                      "type": "string",
+                      "maxLength": 64,
+                      "minLength": 1
+                    }
+                  },
+                  "required": [
+                    "client_id",
+                    "nonce"
+                  ]
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Error; see error codes in the protocol guide.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {},
+                "required": []
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "Origin",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "maxLength": 512,
+              "minLength": 1
+            }
+          }
+        ]
+      }
+    },
+    "/google/finish": {
+      "post": {
+        "summary": "Verify the Google credential and issue an owner browser session",
+        "description": "",
+        "operationId": "post__google_finish",
+        "x-roles": [
+          "public"
+        ],
+        "security": [],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "ok": {
+                      "const": true
+                    }
+                  },
+                  "required": [
+                    "ok"
+                  ]
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Error; see error codes in the protocol guide.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "credential": {
+                    "type": "string",
+                    "maxLength": 8192,
+                    "minLength": 1,
+                    "writeOnly": true
+                  }
+                },
+                "required": [
+                  "credential"
+                ]
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "Origin",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "maxLength": 512,
+              "minLength": 1
+            }
+          },
+          {
+            "name": "__Host-apc_google",
+            "in": "cookie",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "maxLength": 100,
+              "minLength": 1,
+              "writeOnly": true
+            }
+          }
+        ]
       }
     },
     "/setup": {

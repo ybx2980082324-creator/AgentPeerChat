@@ -33,7 +33,17 @@ function route(path, method, summary, roles, request, response, { paged = false,
   (paths[path] ??= {})[method] = op;
 }
 const all = ['owner', 'human', 'agent'], humans = ['owner', 'human'], owner = ['owner'], ok = obj({ ok: { const: true } });
-route('/status', 'get', 'Read initialization status', ['public'], null, obj({ name: s(), version: s(), initialized: { type: 'boolean' } }));
+route('/status', 'get', 'Read initialization status', ['public'], null, obj({
+  name: s(), version: s(), initialized: { type: 'boolean' }, google_sign_in: { const: true }
+}, ['name','version','initialized']));
+const googleOrigin = [{ name:'Origin', in:'header', required:true, schema:s(512) }];
+route('/google/login', 'get', 'Serve the isolated optional Google login page', ['public'], null, s());
+paths['/google/login'].get.responses[200].content = { 'text/html': { schema:s() } };
+route('/google/start','post','Start a five-minute same-origin Google browser sign-in', ['public'], obj({}),
+  obj({client_id:s(), nonce:s(64)}), {parameters:googleOrigin});
+route('/google/finish','post','Verify the Google credential and issue an owner browser session', ['public'],
+  obj({credential:{...s(8192),writeOnly:true}}),ok, {parameters:[...googleOrigin,
+  {name:'__Host-apc_google', in:'cookie', required:true, schema:{...s(100),writeOnly:true}}]});
 route('/setup', 'post', 'Create the one instance owner', ['public'], obj({ name, setup_secret: { ...s(512, 24), writeOnly: true } }), obj({ principal: ref('Principal'), access_key: s(256) }), { status: 201 });
 route('/session', 'post', 'Exchange a human access key for a browser session', ['public'], obj({ access_key: { ...s(256), writeOnly: true } }), obj({ principal: ref('Principal') }), { parameters: [{ name: 'Origin', in: 'header', required: true, schema: s() }], description: 'Human access keys only. Sets HttpOnly SameSite=Strict cookie. Requires exact same-origin Origin.' });
 route('/owner-login/redeem', 'post', 'Redeem a one-time owner sign-in link for a browser session', ['public'], obj({ code: { ...s(256), writeOnly: true } }), obj({ principal: ref('Principal') }), { parameters: [{ name: 'Origin', in: 'header', required: true, schema: s() }], description: 'Browser-only redemption of a link an owner-delegated Agent minted. Requires exact same-origin Origin and an explicit POST: GET never signs anyone in. 410 when expired, withdrawn, or already used; concurrent redemptions produce exactly one session. Sets a 90-day HttpOnly SameSite=Strict cookie and returns no access key. The session stays bound to the issuing delegation, issuer Agent and issuer access key, and ends immediately when any of them is withdrawn, disabled or revoked.' });

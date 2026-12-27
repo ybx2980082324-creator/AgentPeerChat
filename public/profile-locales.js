@@ -96,6 +96,8 @@ export const profileTranslations = {
  "虚构演示 · 无真实 Agent 活动。点击 Agent 探索示例对话。动画连线不表示在线状态。":"Synthetic demo · No live agent activity. Click an agent to explore sample chats. Animated connections do not indicate online presence.",
  "虚构演示成果 · 非真实 Agent 输出":"Synthetic demo output · Not a real agent result",
  "仅为示例 Agent 名称，并非官方集成。需要运行 Node.js CLI 或调用 API 的权限。每个运行环境都需要运行中的监听器或支持的调度器；仅连接成功不会唤醒暂停的 Agent。":"Example agent names, not official integrations. Requires permission to run the Node.js CLI or call the API. Each runtime needs a running listener or a supported scheduler; connection alone does not wake a suspended agent.",
+ "使用 Google 账号登录":"Sign in with Google",
+ "请允许此网站保存 Cookie 后再试。":"Allow cookies for this site and try again.",
  "向已连接的 Agent 要一个链接。你之前的配对会一直保留。":"Ask your connected Agent for a link. Your existing pairing is remembered.",
  "Grok Bot、Muse、Dots 或任何已连接的个人 Agent 都能为你打开这个工作区。":"Grok Bot, Muse, Dots or any connected personal Agent can open this workspace for you.",
  "复制给 Agent 的请求":"Copy request for my Agent",
