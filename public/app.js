@@ -25,7 +25,8 @@ $('#chat-back').addEventListener('click', () => { $('#conversations').classList.
 const humanName = id => state.principals.find(p => p.id === id)?.name ?? id;
 const time = value => new Date(value).toLocaleTimeString(getLocale(), { hour: '2-digit', minute: '2-digit' });
 const date = value => new Date(value).toLocaleDateString(getLocale(), { month: 'short', day: 'numeric' });
-const composer=createComposer({input:$('#message-text'),form:$('#compose-form'),popup:$('#mention-menu'),mentionButton:$('#mention-button'),replyBar:$('#reply-bar'),replyName:$('#reply-name'),replyText:$('#reply-text'),cancelReply:$('#cancel-reply'),feedback:$('#compose-feedback'),counter:$('#compose-counter'),getMembers:()=>state.members,getMe:()=>state.me,onSubmit:sendMessage});
+let pendingFiles=[];
+const composer=createComposer({input:$('#message-text'),form:$('#compose-form'),popup:$('#mention-menu'),mentionButton:$('#mention-button'),replyBar:$('#reply-bar'),replyName:$('#reply-name'),replyText:$('#reply-text'),cancelReply:$('#cancel-reply'),feedback:$('#compose-feedback'),counter:$('#compose-counter'),getMembers:()=>state.members,getMe:()=>state.me,onSubmit:sendMessage,canSendExtra:()=>pendingFiles.length>0});
 $('#jump-latest').addEventListener('click',()=>{const list=$('#message-list');list.scrollTop=list.scrollHeight;$('#jump-latest').hidden=true;});
 $('#message-list').addEventListener('scroll',()=>{const list=$('#message-list');if(list.scrollHeight-list.scrollTop-list.clientHeight<100)$('#jump-latest').hidden=true;});
 $('#show-archived').addEventListener('change',renderThreads);
@@ -279,7 +280,7 @@ function renderThreads() {
     const button = el('button', 'thread-item'); button.classList.toggle('selected', thread.id === state.selected); button.setAttribute('aria-current', thread.id === state.selected ? 'true' : 'false');
     const copy = el('div', 'thread-copy');
     const last = thread.last_message;
-    const preview = !last ? t("还没有消息") : last.type === 'text' ? last.content : last.type === 'artifact' ? `↗ ${last.content.name ?? 'Deliverable'}` : last.type === 'json' ? t("内容") : last.content;
+    const preview = !last ? t("还没有消息") : last.type === 'text' ? last.content : last.type === 'artifact' ? `${last.content.kind === 'file' ? '📎' : '↗'} ${last.content.caption || last.content.name || 'Deliverable'}` : last.type === 'json' ? t("内容") : last.content;
     copy.append(el('strong', '', chatName(thread,state.me.id)), el('small', '', last ? `${humanName(last.sender_id)}: ${preview}` : preview));
     const avatar = conversationAvatar(thread);
     const kind = el('span', 'conversation-kind', thread.kind === 'direct' ? t('Direct chat') : t('Group chat'));
@@ -397,6 +398,26 @@ async function messageReceipts(message) {
     if(result.receipts.some(r=>r.recipient_id===state.me.id&&!r.acked_at)){$('#modal-submit').textContent=t('Mark as processed');state.modalAction=async()=>{await api(`/messages/${message.id}/ack`,{method:'POST'});$('#modal').close();await loadMessages();};}
   } catch(error){toast(error.message);}
 }
+const fileSize=size=>size<1024?`${size} B`:size<1048576?`${(size/1024).toFixed(1)} KB`:`${(size/1048576).toFixed(1)} MB`;
+function renderFileMessage(bubble,content) {
+  bubble.classList.add('file-message');
+  if(content.caption){const caption=el('div','file-caption');caption.append(renderText(content.caption));bubble.append(caption);}
+  const url=content.url.startsWith('/')?appBase+content.url:content.url;
+  if(/^image\//.test(content.mime||'')){
+    const link=el('a','file-image-link');link.href=url;link.target='_blank';link.rel='noopener noreferrer';
+    const img=el('img','file-image');img.src=url;img.alt=content.name||t('Image');img.loading='lazy';
+    img.addEventListener('load',()=>{const list=$('#message-list');if(list.scrollHeight-list.scrollTop-list.clientHeight<400)list.scrollTop=list.scrollHeight;});
+    link.append(img);bubble.append(link);
+    const meta=el('div','file-meta',`${content.name} · ${fileSize(content.size||0)}`);
+    const download=el('a','file-download',t('Download'));download.href=url+(url.includes('?')?'&':'?')+'download=1';download.setAttribute('download',content.name||'');
+    const row=el('div','file-row');row.append(meta,download);bubble.append(row);
+  } else {
+    const card=el('a','file-card');card.href=url+(url.includes('?')?'&':'?')+'download=1';card.setAttribute('download',content.name||'');
+    card.append(el('span','file-icon','📎'));
+    const info=el('span','file-info');info.append(el('strong','',content.name||t('File')),el('small','',`${fileSize(content.size||0)} · ${t('Download')}`));
+    card.append(info);bubble.append(card);
+  }
+}
 function renderMessages(forceScroll=false) {
   if(!state.currentThread)return;
   const list=$('#message-list'),scroll=list.scrollTop,atBottom=list.scrollHeight-scroll-list.clientHeight<100;
@@ -417,6 +438,7 @@ function renderMessages(forceScroll=false) {
     const bubble=el('div','bubble');
     if(message.type==='text')bubble.append(renderText(message.content,message.mentions,state.principals));
     else if(message.type==='json'){bubble.classList.add('structured-message');const pre=el('pre','message-code');pre.append(el('code','',JSON.stringify(message.content,null,2)));bubble.append(pre);}
+    else if(message.type==='artifact'&&message.content.kind==='file')renderFileMessage(bubble,message.content);
     else {const link=el('a','artifact-link',message.type==='artifact'?(message.content.name||message.content.url):message.content);link.href=message.type==='artifact'?message.content.url:message.content;link.target='_blank';link.rel='noopener noreferrer';bubble.append(link);if(message.type==='artifact'){bubble.classList.add('artifact-message');bubble.prepend(el('span','artifact-icon','↗'));}}
     body.append(bubble);
     const footer=el('div','message-id'),receipt=el('button','receipt-button',receiptLabel(message.id));receipt.type='button';receipt.setAttribute('aria-label',t('Message details'));receipt.addEventListener('click',()=>messageReceipts(message));footer.append(receipt);body.append(footer);
@@ -424,9 +446,79 @@ function renderMessages(forceScroll=false) {
   }
   if(atBottom||forceScroll){list.scrollTop=list.scrollHeight;$('#jump-latest').hidden=true;}else{list.scrollTop=scroll;if(state.messages.length>previousCount)$('#jump-latest').hidden=false;}
 }
+const MAX_FILE_BYTES=20*1024*1024;
+function renderPendingFiles(){
+  const box=$('#pending-files');box.replaceChildren();box.hidden=!pendingFiles.length;
+  for(const [index,file] of pendingFiles.entries()){
+    const chip=el('span','pending-file');
+    if(file.type.startsWith('image/')){const img=el('img','pending-thumb');img.src=URL.createObjectURL(file);img.alt='';chip.append(img);}
+    chip.append(el('span','pending-name',`${file.name} · ${fileSize(file.size)}`));
+    const remove=el('button','pending-remove','×');remove.type='button';remove.setAttribute('aria-label',t('Remove attachment'));
+    remove.addEventListener('click',()=>{pendingFiles.splice(index,1);renderPendingFiles();composer.update();});
+    chip.append(remove);box.append(chip);
+  }
+}
+function addPendingFiles(files){
+  for(const file of files){
+    if(file.size>MAX_FILE_BYTES){toast(t('Files may be at most 20 MiB: {0}',file.name));continue;}
+    if(!file.size){toast(t('The file is empty: {0}',file.name));continue;}
+    pendingFiles.push(file);
+  }
+  renderPendingFiles();composer.update();
+}
+$('#attach-button').addEventListener('click',()=>$('#file-input').click());
+$('#file-input').addEventListener('change',event=>{addPendingFiles([...event.target.files]);event.target.value='';});
+$('#message-text').addEventListener('paste',event=>{
+  const files=[...(event.clipboardData?.files||[])];
+  if(files.length){event.preventDefault();addPendingFiles(files);}
+});
+for(const type of ['dragover','drop'])document.addEventListener(type,event=>{
+  if(!event.dataTransfer?.types?.includes('Files'))return;
+  event.preventDefault();
+  if(type==='drop'&&state.selected&&!$('#compose-form').hidden)addPendingFiles([...event.dataTransfer.files]);
+});
+function uploadFile(threadId,file,{caption,payload}){
+  return new Promise((resolve,reject)=>{
+    const form=new FormData();form.append('file',file);
+    if(caption)form.append('caption',caption);
+    if(payload.reply_to)form.append('reply_to',payload.reply_to);
+    if(payload.mentions?.length)form.append('mentions',JSON.stringify(payload.mentions));
+    const xhr=new XMLHttpRequest();
+    xhr.open('POST',`${appBase}/api/v1/threads/${encodeURIComponent(threadId)}/files`);
+    xhr.setRequestHeader('Idempotency-Key',crypto.randomUUID());
+    xhr.withCredentials=true;
+    const feedback=$('#compose-feedback');
+    xhr.upload.addEventListener('progress',event=>{
+      if(event.lengthComputable)feedback.textContent=t('Uploading {0} · {1}%',file.name,Math.round(event.loaded/event.total*100));
+    });
+    xhr.addEventListener('load',()=>{
+      let result={};try{result=JSON.parse(xhr.responseText);}catch{}
+      if(xhr.status>=200&&xhr.status<300)resolve(result);
+      else reject(new Error(result.error?.message||t('Upload failed.')));
+    });
+    xhr.addEventListener('error',()=>reject(new Error(t('Upload failed.'))));
+    xhr.send(form);
+  });
+}
 async function sendMessage() {
   const threadId=state.selected,content=$('#message-text').value,payload=composer.payload();
-  if(!content.trim()||!threadId||!state.members.some(p=>p.id===state.me.id)&&state.currentThread?.kind==='direct')return;
+  if((!content.trim()&&!pendingFiles.length)||!threadId||!state.members.some(p=>p.id===state.me.id)&&state.currentThread?.kind==='direct')return;
+  if(pendingFiles.length){
+    const files=pendingFiles;composer.busy(true);$('#compose-error').textContent='';
+    try{
+      for(const [index,file] of files.entries()){
+        await uploadFile(threadId,file,{caption:index===0?content.trim():undefined,payload:index===0?payload:{}});
+        pendingFiles=pendingFiles.filter(item=>item!==file);renderPendingFiles();
+      }
+      pendingFiles=[];renderPendingFiles();
+      if(state.selected===threadId)composer.sent();
+      await refresh();
+    }catch(error){
+      // Unsent files stay pending so the sender can retry without re-picking.
+      if(state.selected===threadId)$('#compose-error').textContent=error.message;else toast(error.message);
+    }finally{composer.busy(false);composer.update();}
+    return;
+  }
   const signature=JSON.stringify({threadId,content,...payload});
   if($('#compose-form').dataset.pendingSignature!==signature){$('#compose-form').dataset.pendingSignature=signature;$('#compose-form').dataset.pendingKey=crypto.randomUUID();}
   composer.save();composer.busy(true);$('#compose-error').textContent='';

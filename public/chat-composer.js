@@ -9,7 +9,7 @@ export function resolveMentions(text, members, selected = []) {
   const found = members.filter(person => new RegExp('(?:^|\\s)@' + escaped(person.name) + '(?=$|[\\s.,!?，。！？:：;；])', 'iu').test(text));
   return [...new Set(found.filter(person => selected.includes(person.id) || found.filter(other => other.name.toLowerCase() === person.name.toLowerCase()).length === 1).map(person => person.id))].sort();
 }
-export function createComposer({input,form,popup,mentionButton,replyBar,replyName,replyText,cancelReply,feedback,counter,getMembers,getMe,onSubmit,onDraft}) {
+export function createComposer({input,form,popup,mentionButton,replyBar,replyName,replyText,cancelReply,feedback,counter,getMembers,getMe,onSubmit,onDraft,canSendExtra}) {
   let matches = [], index = 0, query = null, selected = [], replying = null, thread = null, enabled = false, busy = false;
   const drafts = createDraftStore(), send = form.querySelector('[type=submit]');
   const members = () => getMembers().filter(person => person.id !== getMe()?.id && person.active !== 0 && person.active !== false);
@@ -22,7 +22,7 @@ export function createComposer({input,form,popup,mentionButton,replyBar,replyNam
   }
   function update() {
     resize(); const bytes = new TextEncoder().encode(input.value).length;
-    send.disabled = globalThis.navigator?.onLine===false || busy || !enabled || !input.value.trim() || bytes > 16384;
+    send.disabled = globalThis.navigator?.onLine===false || busy || !enabled || (!input.value.trim() && !canSendExtra?.()) || bytes > 16384;
     input.disabled = !enabled; mentionButton.disabled = !enabled || !members().length;
     counter.hidden = bytes < 14000; counter.textContent = `${bytes.toLocaleString()} / 16,384`; counter.classList.toggle('over-limit',bytes > 16384);
     const targets = payload().mentions || [];

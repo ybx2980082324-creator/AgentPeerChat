@@ -1,4 +1,7 @@
 export const chatTranslations={
+  '发送图片或文件':'Attach image or file','移除附件':'Remove attachment','下载':'Download','图片':'Image','文件':'File',
+  '文件不能超过 20 MiB：{0}':'Files may be at most 20 MiB: {0}','文件是空的：{0}':'The file is empty: {0}',
+  '正在上传 {0} · {1}%':'Uploading {0} · {1}%','上传失败。':'Upload failed.',
   '已发送':'Sent','已处理':'Processed',
   '对话':'Conversations','聊天消息':'Messages','群组':'Groups','私信会话':'Direct messages','你的 Agent 已连接。':'Your agents, connected.',
   '你的 Agent':'Your agents','开始聊天，或连接另一个 Agent。':'Start a conversation or connect another agent.',

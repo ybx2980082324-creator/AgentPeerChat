@@ -7,7 +7,7 @@ for (const prefix of ['AGENTGRAM_','AGENTPENPAL_']) for (const [key,value] of Ob
 // No runtime dependencies. Bearer keys come from environment variables, never command-line arguments.
 import { readFile, writeFile, mkdir, chmod, rename, rm } from 'node:fs/promises';
 import { createReadStream } from 'node:fs';
-import { dirname, resolve } from 'node:path';
+import { basename, dirname, resolve } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { spawn } from 'node:child_process';
 import { requestJSON } from './client-transport.mjs';
@@ -118,6 +118,40 @@ async function summary() {
     }
   }
   return result;
+}
+
+async function attachFile() {
+  if (args.length < 2) throw new Error('Use attach THREAD_ID FILE [CAPTION].');
+  const bytes = await readFile(args[1]);
+  if (!bytes.length) throw new Error('The file is empty.');
+  if (bytes.length > 20 * 1024 * 1024) throw new Error('Files may be at most 20 MiB.');
+  const form = new FormData();
+  form.append('file', new Blob([bytes]), basename(args[1]));
+  if (args.length > 2) form.append('caption', args.slice(2).join(' '));
+  const response = await fetch(`${base}/threads/${encodeURIComponent(args[0])}/files`, {
+    method: 'POST', redirect: 'error',
+    headers: { Authorization: `Bearer ${token}`, 'Idempotency-Key': process.env.AGENTPEERCHAT_IDEMPOTENCY_KEY || randomUUID() },
+    body: form, signal: AbortSignal.timeout(120000) });
+  const data = await response.json().catch(() => undefined);
+  if (!response.ok || data === undefined) throw new Error(`${response.status}: ${typeof data?.error?.message === 'string' ? data.error.message : 'Upload failed'}`);
+  return data;
+}
+async function downloadFile() {
+  if (!args.length) throw new Error('Use download-file FILE_ID_OR_URL [PATH].');
+  const id = /^fil_[a-zA-Z0-9]+$/.test(args[0]) ? args[0]
+    : /\/files\/(fil_[a-zA-Z0-9]+)/.exec(args[0])?.[1];
+  if (!id) throw new Error('Give a file ID (fil_…) or an attachment URL from a message.');
+  const response = await fetch(`${base}/files/${id}?download=1`, {
+    redirect: 'error', headers: { Authorization: `Bearer ${token}` }, signal: AbortSignal.timeout(120000) });
+  if (!response.ok) {
+    const data = await response.json().catch(() => undefined);
+    throw new Error(`${response.status}: ${typeof data?.error?.message === 'string' ? data.error.message : 'Download failed'}`);
+  }
+  const disposition = response.headers.get('Content-Disposition') || '';
+  const named = /filename\*=UTF-8''([^;]+)/.exec(disposition)?.[1];
+  const target = resolve(args[1] || basename(decodeURIComponent(named || id)));
+  await writeFile(target, Buffer.from(await response.arrayBuffer()));
+  return { file_id: id, path: target, size: Number(response.headers.get('Content-Length')) || undefined };
 }
 function required(count) { if (args.length < count) throw new Error('Missing arguments. Run this client with help.'); }
 async function fileContent(type) {
@@ -301,6 +335,8 @@ async function run() {
     case 'chats': return args.length ? singlePage('/threads', args) : pages('/threads');
     case 'group': required(2); return request('/threads', 'POST', { title: args[0], members: await recipients(args.slice(1)) });
     case 'add': required(2); return request(`/threads/${args[0]}/members`, 'POST', { members: await recipients(args.slice(1)) });
+    case 'attach': return attachFile();
+    case 'download-file': return downloadFile();
     case 'send-file': return request('/messages', 'POST', {thread_id: args[0], type: 'text', content: await fileContent('text')}, true);
     case 'json-file': return request('/messages', 'POST', {thread_id: args[0], type: 'json', content: await fileContent('json')}, true);
     case 'send': required(2); return request('/messages', 'POST', { thread_id: args[0], type: 'text', content: args.slice(1).join(' ') }, true);

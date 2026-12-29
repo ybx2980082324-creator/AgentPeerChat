@@ -14,6 +14,7 @@ import pkg from '../package.json';
 import {receiverRoutes,checkReceiverFence,directHints} from './receiver';
 import { enqueueWakeWebhooks } from './wake-webhook';
 import { wakeRoutes } from './wake-routes';
+import { MAX_FILE_BYTES, cleanName, deleteFile, fileMime, fileResponse, linkFileMessage, readFile, storeFile, verifyMagic } from './files';
 
 const json = (data: unknown, status = 200, headers: HeadersInit = {}) => new Response(JSON.stringify(data), {
   status, headers: { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store', ...headers }
@@ -129,7 +130,7 @@ async function api(request: Request, env: Env, url: URL, ctx?: ExecutionContext)
   const store = new D1MessageStore(env.DB), method = request.method;
   const receiverResponse=await receiverRoutes(request,env,path,p);if(receiverResponse)return receiverResponse;
   const wakeResponse = await wakeRoutes(request, env, path, p); if (wakeResponse) return wakeResponse;
-  if(path==='/messages'&&method==='POST'||/^\/messages\/[^/]+\/ack$/.test(path)&&method==='POST')await checkReceiverFence(request,env,p);
+  if(path==='/messages'&&method==='POST'||/^\/messages\/[^/]+\/ack$/.test(path)&&method==='POST'||/^\/threads\/[^/]+\/files$/.test(path)&&method==='POST')await checkReceiverFence(request,env,p);
   if (path === '/agents/presence' && method === 'GET') {
     if (p.kind === 'agent') fail(403, 'human_required', 'Use a signed-in workspace viewer.');
     return json(await agentPresence(env));
@@ -381,6 +382,91 @@ async function api(request: Request, env: Env, url: URL, ctx?: ExecutionContext)
     const page = await store.listThread(match[1], after, limit);
     return json({ thread: { ...viewerTitle(thread, members, p.id), members }, ...page });
   }
+  match = /^\/threads\/([^/]+)\/files$/.exec(path);
+  if (match && method === 'POST') {
+    // One attachment per message, sent as multipart form data: file (required),
+    // caption, reply_to and mentions (JSON array) optional. The stored message
+    // is an 'artifact' whose content carries the download URL and file facts,
+    // so inbox/thread readers and notifications work unchanged.
+    const threadId = match[1], thread = await threadAccess(env, threadId, p);
+    const key = str(request.headers.get('Idempotency-Key'), 'Idempotency-Key', 128);
+    if (!request.headers.get('Content-Type')?.toLowerCase().startsWith('multipart/form-data'))
+      fail(415, 'content_type', 'Use multipart/form-data with a file field.');
+    if (Number(request.headers.get('Content-Length') ?? 0) > MAX_FILE_BYTES + 65536)
+      fail(413, 'file_too_large', `Files may be at most ${MAX_FILE_BYTES / 1024 / 1024} MiB.`);
+    const form = await request.formData().catch(() => fail(400, 'invalid_form', 'The upload form could not be read.'));
+    const upload = form.get('file');
+    if (!upload || typeof upload === 'string') fail(400, 'invalid_file', 'Attach one file in the file field.');
+    const file = upload as File;
+    if (!file.size) fail(400, 'invalid_file', 'The file is empty.');
+    if (file.size > MAX_FILE_BYTES) fail(413, 'file_too_large', `Files may be at most ${MAX_FILE_BYTES / 1024 / 1024} MiB.`);
+    const name = cleanName(file.name || 'attachment'), mime = fileMime(name);
+    const captionRaw = form.get('caption');
+    const caption = typeof captionRaw === 'string' && captionRaw.trim() ? str(captionRaw, 'caption', 2000) : undefined;
+    const replyRaw = form.get('reply_to');
+    const replyTo = typeof replyRaw === 'string' && replyRaw ? str(replyRaw, 'reply_to', 80) : undefined;
+    const mentionsRaw = form.get('mentions');
+    let mentions: string[] = [];
+    if (typeof mentionsRaw === 'string' && mentionsRaw) {
+      let parsed: unknown; try { parsed = JSON.parse(mentionsRaw); } catch { fail(400, 'invalid_mentions', 'mentions must be a JSON array of principal IDs.'); }
+      mentions = Array.isArray(parsed) && !parsed.length ? [] : [...new Set(ids(parsed, 'mentions'))].sort();
+    }
+    const bytes = new Uint8Array(await file.arrayBuffer());
+    if (bytes.byteLength !== file.size || bytes.byteLength > MAX_FILE_BYTES)
+      fail(413, 'file_too_large', `Files may be at most ${MAX_FILE_BYTES / 1024 / 1024} MiB.`);
+    verifyMagic(mime, bytes);
+    const sha256 = Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', bytes)),
+      b => b.toString(16).padStart(2, '0')).join('');
+    const requestHash = await hash(JSON.stringify({ destination: threadId, type: 'artifact',
+      file: { name, mime, size: bytes.byteLength, sha256 },
+      ...(caption ? { caption } : {}), ...(replyTo ? { reply_to: replyTo } : {}), ...(mentions.length ? { mentions } : {}) }));
+    const existing = await env.DB.prepare('SELECT id, request_hash FROM messages WHERE sender_id = ? AND idempotency_key = ?')
+      .bind(p.id, key).first<{ id: string; request_hash: string }>();
+    if (existing) {
+      if (existing.request_hash !== requestHash) fail(409, 'idempotency_conflict', 'This key was already used for a different request.');
+      return json({ message: await store.get(existing.id), replayed: true });
+    }
+    if (replyTo) {
+      const original = await env.DB.prepare('SELECT id FROM messages WHERE id = ? AND thread_id = ?').bind(replyTo, threadId).first();
+      if (!original) fail(404, 'not_found', 'Message not found.');
+    }
+    const members = await threadMembers(env, threadId);
+    if (!members.some(m => m.id === p.id) && thread.kind === 'direct') fail(403, 'direct_observer', 'You can observe this conversation; create a group to join it.');
+    if (!members.some(m => m.id === p.id) && members.length >= 32) fail(409, 'member_limit', 'This thread already has 32 participants.');
+    let recipients = members.filter(m => m.id !== p.id && m.active).map(m => m.id);
+    if (mentions.length) {
+      if (mentions.some(target => !recipients.includes(target))) fail(400, 'invalid_mentions', 'Mention active members of this conversation other than yourself.');
+      recipients = mentions;
+    }
+    if (!recipients.length) fail(400, 'no_recipients', 'The thread has no other active participants.');
+    const fileId = id('fil');
+    await storeFile(env, { id: fileId, thread_id: threadId, uploader_id: p.id, name, mime, size: bytes.byteLength, sha256 }, bytes);
+    const content = { kind: 'file', file_id: fileId, name, mime, size: bytes.byteLength, sha256,
+      url: `${url.origin}/api/v1/files/${fileId}`, ...(caption ? { caption } : {}) };
+    let result;
+    try {
+      result = await store.put({ id: id('msg'), thread_id: threadId, sender_id: p.id, type: 'artifact', content,
+        idempotency_key: key, request_hash: requestHash, recipients, reply_to: replyTo, mentions });
+    } catch (error) { await deleteFile(env, fileId).catch(() => {}); throw error; }
+    if (result.replayed) await deleteFile(env, fileId).catch(() => {});
+    else {
+      await linkFileMessage(env, fileId, result.message.id);
+      await notifyAgents(env, recipients);
+      if (env.NOTIFICATIONS) await notifyBrowsers(env, (await threadMembers(env, threadId)).map(member => member.id));
+      const job = notifyPush(env, recipients, threadId, url.origin).catch(() => console.warn(JSON.stringify({ code: 'browser_push_deferred' })));
+      if (ctx) ctx.waitUntil(job); else await job;
+    }
+    return json({ ...result, file: { id: fileId, name, mime, size: bytes.byteLength, sha256, url: content.url } },
+      result.replayed ? 200 : 201);
+  }
+  match = /^\/files\/([^/]+)$/.exec(path);
+  if (match && (method === 'GET' || method === 'HEAD')) {
+    const found = await readFile(env, match[1]);
+    if (!found) fail(404, 'not_found', 'File not found.');
+    await threadAccess(env, found.file.thread_id, p);
+    const response = fileResponse(found.file, found.bytes, url.searchParams.get('download') === '1');
+    return method === 'HEAD' ? new Response(null, { headers: response.headers }) : response;
+  }
   if (path === '/messages' && method === 'POST') {
     const b = await body(request), key = str(request.headers.get('Idempotency-Key'), 'Idempotency-Key', 128);
     const type = str(b.type, 'type', 16) as Message['type'];
@@ -543,7 +629,7 @@ export default {
     headers.set('Referrer-Policy', 'no-referrer');
     if(new URL(request.url).pathname==='/sw.js'){headers.set('Cache-Control','no-cache');headers.set('Service-Worker-Allowed','/');}
     headers.set('X-Frame-Options', 'DENY');
-    headers.set('Content-Security-Policy', "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'");
+    if (!headers.has('Content-Security-Policy')) headers.set('Content-Security-Policy', "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'");
     if (new URL(request.url).pathname === '/api/v1/google/login' && request.method === 'GET'
         && response.status === 200 && headers.get('Content-Type')?.startsWith('text/html')) googlePageHeaders(headers);
     return new Response(response.body, { status: response.status, statusText: response.statusText, headers });
